@@ -16,7 +16,7 @@ from .nucleus_image import NucleusImageModel
 from .hidream.hidream_o1_model import HidreamO1Model
 from .z_image.z_image_l2p_model import ZImageL2PModel
 from .anima import AnimaModel
-from .ideogram4 import Ideogram4Model
+from .ideogram4 import Ideogram4Model, Ideogram46Model
 from .prx_pixel_t2i import PRXPixelT2IModel
 from .krea2 import Krea2Model
 from .iris3b import Iris3BModel
@@ -33,6 +33,8 @@ from .minimax_h3 import (
 from .flux3 import Flux3Model
 from .moss_image import MossImageModel
 from .fibo2 import Fibo2Model
+from .sensenova import SenseNovaModel
+from .ostris_mgit import OstrisMGITModel
 
 AI_TOOLKIT_MODELS = [
     # put a list of models here
@@ -65,6 +67,7 @@ AI_TOOLKIT_MODELS = [
     ZImageL2PModel,
     AnimaModel,
     Ideogram4Model,
+    Ideogram46Model,
     PRXPixelT2IModel,
     Krea2Model,
     Iris3BModel,
@@ -81,4 +84,6 @@ AI_TOOLKIT_MODELS = [
     Flux3Model,
     MossImageModel,
     Fibo2Model,
+    SenseNovaModel,
+    OstrisMGITModel,
 ]
