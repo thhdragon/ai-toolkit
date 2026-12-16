@@ -21,8 +21,8 @@ from .positional import batched_prc_img, prc_img, prc_txt
 
 IMAGE_ROPE_SCALE = 0.5
 I2I_COND_L = -1
-DEFAULT_ALPHA = 6.93
-DEFAULT_GUIDANCE = 3.5
+DEFAULT_ALPHA = 16
+DEFAULT_GUIDANCE = 4
 
 
 def timeshift(alpha: float, t: torch.Tensor) -> torch.Tensor:
