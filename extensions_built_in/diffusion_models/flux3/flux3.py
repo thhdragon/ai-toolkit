@@ -72,7 +72,7 @@ from .src.checkpoints import (
     TURBO_FILENAME,
     TURBO_REPO,
 )
-from .src.turbo_pdd import Flux3TurboPDD
+from .src.turbo_anyflow import Flux3TurboAnyFlow
 from .src.text_encoder import (
     DEFAULT_MAX_TOKENS,
     DEFAULT_PAD_MULTIPLE,
@@ -136,7 +136,7 @@ class Flux3Model(BaseModel):
             self.model_config.model_kwargs.get("match_target_res", True)
         )
         self.latent_space_version = "flux3_v1"
-        self._turbo_pdd: Optional[Flux3TurboPDD] = None
+        self._turbo_anyflow: Optional[Flux3TurboAnyFlow] = None
 
     @staticmethod
     def get_train_scheduler():
@@ -370,10 +370,11 @@ class Flux3Model(BaseModel):
         self.print_and_status_update("Model Loaded")
 
     # ------------------------------------------------------------------
-    # Turbo LoRA (PDD student)
+    # Turbo LoRA (AnyFlow 2.0)
     # ------------------------------------------------------------------
-    def _resolve_turbo_weight_path(self) -> str:
-        override = self.model_config.model_kwargs.get("turbo_lora_path", None)
+    def _resolve_turbo_weight_path(self, override: Optional[str] = None) -> str:
+        if override is None:
+            override = self.model_config.model_kwargs.get("turbo_lora_path", None)
         if override is None:
             override = self.model_config.model_kwargs.get("assistant_lora_path", None)
         if override is not None:
@@ -388,14 +389,16 @@ class Flux3Model(BaseModel):
             status_fn=self.print_and_status_update,
         )
 
-    def _get_turbo_pdd(self, num_steps: int = 4) -> Flux3TurboPDD:
-        if self._turbo_pdd is None:
-            weight_path = self._resolve_turbo_weight_path()
+    def _get_turbo_anyflow(
+        self, num_steps: int = 4, override_path: Optional[str] = None
+    ) -> Flux3TurboAnyFlow:
+        weight_path = self._resolve_turbo_weight_path(override=override_path)
+        if self._turbo_anyflow is None or self._turbo_anyflow.weight_path != weight_path:
             self.print_and_status_update(
-                f"Loading FLUX.3 turbo LoRA (PDD student) from {weight_path}"
+                f"Loading FLUX.3 turbo LoRA (AnyFlow 2.0) from {weight_path}"
             )
-            self._turbo_pdd = Flux3TurboPDD(weight_path, default_steps=num_steps)
-        return self._turbo_pdd
+            self._turbo_anyflow = Flux3TurboAnyFlow(weight_path, default_steps=num_steps)
+        return self._turbo_anyflow
 
     # ------------------------------------------------------------------
     # Generation (training previews)
@@ -429,10 +432,12 @@ class Flux3Model(BaseModel):
             if gen_config.num_inference_steps == 8:
                 steps = 8
 
-            turbo = self._get_turbo_pdd(num_steps=steps)
+            turbo = self._get_turbo_anyflow(
+                num_steps=steps, override_path=gen_config.turbo_lora_path
+            )
             transformer = unwrap_model(self.model)
 
-            # Turbo PDD student has teacher CFG (4.0) distilled in; default guidance_scale is 1.0
+            # AnyFlow 2.0 LoRA is guidance-distilled; default guidance_scale is 1.0
             guidance_scale = gen_config.guidance_scale
             if guidance_scale > 1.0 and (
                 gen_config.guidance_scale in (3.5, 4.0, 7.0, 7.5)
@@ -490,13 +495,13 @@ class Flux3Model(BaseModel):
         alpha = float(alpha) if alpha is not None else None
 
         if use_turbo:
-            with turbo.activate(transformer, steps=steps):
+            with turbo.activate(transformer, steps=steps, sigmas=gen_config.sigmas):
                 result = pipeline(
                     conditional_embeds=conditional_embeds,
                     unconditional_embeds=unconditional_embeds,
                     height=gen_config.height,
                     width=gen_config.width,
-                    num_inference_steps=steps,
+                    num_inference_steps=len(turbo.step_sigmas) - 1,
                     sigmas=turbo.step_sigmas,
                     guidance_scale=guidance_scale,
                     latents=gen_config.latents,

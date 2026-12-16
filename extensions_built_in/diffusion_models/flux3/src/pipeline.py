@@ -204,7 +204,9 @@ class Flux3Pipeline:
 
         # Euler integration of the flow ODE with CFG
         for step_index, (t_curr, t_prev) in enumerate(zip(timesteps[:-1], timesteps[1:])):
-            if hasattr(transformer, "set_pdd_step"):
+            if hasattr(transformer, "set_turbo_step"):
+                transformer.set_turbo_step(step_index)
+            elif hasattr(transformer, "set_pdd_step"):
                 transformer.set_pdd_step(step_index)
             x_in = x.to(dtype).repeat(cfg_batch, 1, 1)
             pred = transformer(
