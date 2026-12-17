@@ -536,6 +536,7 @@ class AiToolkitDataset(LatentCachingMixin, ControlCachingMixin, CLIPCachingMixin
             dataset_config=dataset_config,
             dataloader_transforms=transform,
             dataset_root=dataset_folder,
+            is_nr_mmdit=self.is_nr_mmdit,
             encode_control_in_text_embeddings=self.sd.encode_control_in_text_embeddings if self.sd else False,
             encode_first_frame_in_text_embeddings=getattr(self.sd, 'encode_first_frame_in_text_embeddings', False) if self.sd else False,
             dopsd_self_ref=getattr(self.sd, 'dopsd_self_ref', False) if self.sd else False,

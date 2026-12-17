@@ -323,6 +323,7 @@ class BucketsMixin:
         bucket_key_ids: Dict[str, int] = {}
         for c, (src_idx, w, h, frames, audio) in enumerate(combos.tolist()):
             item_config: 'DatasetConfig' = file_list.sources[src_idx]['dataset_config']
+            is_nr_mmdit = getattr(self, 'is_nr_mmdit', False) or file_list.sources[src_idx].get('is_nr_mmdit', False)
             key_suffix = source_suffix[src_idx]
             if audio:
                 bucket_key = f"{w}ms{key_suffix}"
@@ -347,6 +348,22 @@ class BucketsMixin:
                     else:
                         crop_x = 0
                         crop_y = int(scale_to_height / 2 - resolution / 2)
+                elif is_nr_mmdit:
+                    # NR-MMDiT models (e.g. Mage-Flow) preserve native aspect ratio
+                    # without aspect ratio quantization or cropping, and do not bucket
+                    # images by resolution or aspect ratio.
+                    native_res = get_native_resolution_for_image_size(
+                        width=width,
+                        height=height,
+                        resolution=resolution,
+                        divisibility=bucket_tolerance,
+                    )
+                    scale_to_width = native_res["width"]
+                    scale_to_height = native_res["height"]
+                    crop_width = native_res["width"]
+                    crop_height = native_res["height"]
+                    crop_x = 0
+                    crop_y = 0
                 else:
                     bucket_resolution = get_bucket_for_image_size(
                         width, height,
@@ -378,11 +395,14 @@ class BucketsMixin:
 
                 combo_geometry[c] = (scale_to_width, scale_to_height, crop_x, crop_y, crop_width, crop_height)
                 combo_has_geometry[c] = True
-                bucket_key = f'{crop_width}x{crop_height}'
-                if self.is_video:
-                    # images (1 frame) and videos must not mix in a batch
-                    bucket_key += f'x{frames}f'
-                bucket_key += key_suffix
+                if is_nr_mmdit:
+                    bucket_key = f'nr{key_suffix}'
+                else:
+                    bucket_key = f'{crop_width}x{crop_height}'
+                    if self.is_video:
+                        # images (1 frame) and videos must not mix in a batch
+                        bucket_key += f'x{frames}f'
+                    bucket_key += key_suffix
                 dims = (crop_width, crop_height)
             # check if bucket exists, if not, create it
             if bucket_key not in bucket_key_ids:

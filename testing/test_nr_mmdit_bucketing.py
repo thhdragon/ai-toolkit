@@ -117,32 +117,46 @@ class TestNrMmditBucketing(unittest.TestCase):
 
     def test_buckets_mixin_nr_mmdit(self):
         """Test BucketsMixin routes all aspect ratios into a single 'nr' bucket with zero crop."""
+        from toolkit.lazy_file_list import LazyFileList
+
         dataset_config = DatasetConfig(
             dataset_path=self.temp_dir,
             resolution=512,
             bucket_tolerance=16,
         )
 
+        def make_file_list(paths, is_nr_mmdit=False):
+            fl = LazyFileList()
+            fl.add_source(
+                item_kwargs={"dataset_config": dataset_config, "is_nr_mmdit": is_nr_mmdit},
+                paths=paths,
+                width=[800, 600, 512],
+                height=[400, 900, 512],
+                total_frames=[1, 1, 1],
+                fps=[float("nan"), float("nan"), float("nan")],
+                num_frames=[1, 1, 1],
+                is_video=[False, False, False],
+                is_audio=[False, False, False],
+            )
+            return fl
+
         class MockDataset(BucketsMixin):
-            def __init__(self, items, is_nr_mmdit=False, batch_size=4):
+            def __init__(self, file_list, is_nr_mmdit=False, batch_size=4):
                 super().__init__()
                 self.dataset_config = dataset_config
                 self.dataset_path = "/dummy"
                 self.batch_size = batch_size
                 self.buckets = {}
                 self.batch_indices = []
-                self.file_list = items
+                self.file_list = file_list
                 self.epoch_num = 0
                 self.is_video = False
                 self.is_nr_mmdit = is_nr_mmdit
 
+        paths = [self.img_landscape, self.img_portrait, self.img_square]
+
         # Create items for standard diffusion model case (is_nr_mmdit=False):
-        std_items = [
-            FileItemDTO(path=self.img_landscape, dataset_config=dataset_config, is_nr_mmdit=False),
-            FileItemDTO(path=self.img_portrait, dataset_config=dataset_config, is_nr_mmdit=False),
-            FileItemDTO(path=self.img_square, dataset_config=dataset_config, is_nr_mmdit=False),
-        ]
-        std_ds = MockDataset(std_items, is_nr_mmdit=False, batch_size=4)
+        std_ds = MockDataset(make_file_list(paths, is_nr_mmdit=False), is_nr_mmdit=False, batch_size=4)
         std_ds.setup_buckets()
         # Images with different aspect ratios MUST be in different buckets
         self.assertGreater(len(std_ds.buckets), 1)
@@ -150,12 +164,7 @@ class TestNrMmditBucketing(unittest.TestCase):
             self.assertNotEqual(key, "nr")
 
         # Create items for NR-MMDiT model case (is_nr_mmdit=True):
-        nr_items = [
-            FileItemDTO(path=self.img_landscape, dataset_config=dataset_config, is_nr_mmdit=True),
-            FileItemDTO(path=self.img_portrait, dataset_config=dataset_config, is_nr_mmdit=True),
-            FileItemDTO(path=self.img_square, dataset_config=dataset_config, is_nr_mmdit=True),
-        ]
-        nr_ds = MockDataset(nr_items, is_nr_mmdit=True, batch_size=4)
+        nr_ds = MockDataset(make_file_list(paths, is_nr_mmdit=True), is_nr_mmdit=True, batch_size=4)
         nr_ds.setup_buckets()
 
         # All items must be grouped into the single 'nr' bucket
@@ -165,6 +174,7 @@ class TestNrMmditBucketing(unittest.TestCase):
 
         # Verify zero cropping and native resolution scaling
         for item in nr_ds.file_list:
+            self.assertTrue(item.is_nr_mmdit)
             self.assertEqual(item.crop_x, 0)
             self.assertEqual(item.crop_y, 0)
             self.assertEqual(item.crop_width, item.scale_to_width)
