@@ -1522,7 +1522,7 @@ export default function SimpleJob({
                         <FormGroup label="Resolutions" className="pt-2">
                           <div className="grid grid-cols-2 gap-2">
                             {[
-                              [256, 512, 768, 1024],
+                              [256, 384, 512, 768, 1024],
                               [1280, 1328, 1536, 2048],
                             ].map(resGroup => (
                               <div key={resGroup[0]} className="space-y-2">
