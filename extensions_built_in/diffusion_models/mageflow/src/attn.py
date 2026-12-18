@@ -16,7 +16,10 @@ from typing import Any, Callable
 import torch
 import torch.nn.functional as F
 
-_RESOLVED_FN: Callable[..., Any] | None = None
+try:
+    from torch.nn.attention.varlen import varlen_attn as _varlen_attn
+except ImportError:
+    _varlen_attn = None
 
 
 def _sdpa_varlen(
@@ -32,7 +35,63 @@ def _sdpa_varlen(
     causal: bool = False,
     **_unused: Any,
 ):
-    """FA2-varlen-compatible SDPA fallback: one SDPA dispatch per sequence."""
+    """FA2-varlen-compatible SDPA fallback: single-seq SDPA, PyTorch varlen_attn, or per-seq loop."""
+    if (
+        cu_seqlens_q is not None
+        and cu_seqlens_k is not None
+        and cu_seqlens_q.shape[0] == 2
+        and cu_seqlens_k.shape[0] == 2
+    ):
+        q_i = q.transpose(0, 1).unsqueeze(0)
+        k_i = k.transpose(0, 1).unsqueeze(0)
+        v_i = v.transpose(0, 1).unsqueeze(0)
+        out_i = F.scaled_dot_product_attention(
+            q_i,
+            k_i,
+            v_i,
+            attn_mask=None,
+            dropout_p=dropout_p,
+            is_causal=causal,
+            scale=softmax_scale,
+        )
+        return out_i.squeeze(0).transpose(0, 1).contiguous()
+
+    if (
+        _varlen_attn is not None
+        and cu_seqlens_q is not None
+        and cu_seqlens_k is not None
+        and q.is_cuda
+        and q.dtype in (torch.float16, torch.bfloat16)
+        and dropout_p == 0.0
+        and (
+            torch.backends.cuda.flash_sdp_enabled()
+            or torch.backends.cuda.cudnn_sdp_enabled()
+        )
+    ):
+        cu_q = (
+            cu_seqlens_q
+            if cu_seqlens_q.dtype == torch.int32
+            else cu_seqlens_q.to(torch.int32)
+        )
+        cu_k = (
+            cu_seqlens_k
+            if cu_seqlens_k.dtype == torch.int32
+            else cu_seqlens_k.to(torch.int32)
+        )
+        max_q = q.shape[0] if max_seqlen_q is None else max_seqlen_q
+        max_k = k.shape[0] if max_seqlen_k is None else max_seqlen_k
+        return _varlen_attn(
+            q,
+            k,
+            v,
+            cu_q,
+            cu_k,
+            max_q,
+            max_k,
+            scale=softmax_scale,
+            window_size=(-1, 0) if causal else (-1, -1),
+        )
+
     cu_q = cu_seqlens_q.tolist()
     cu_k = cu_seqlens_k.tolist()
     outs = []
@@ -54,20 +113,21 @@ def _sdpa_varlen(
     return torch.cat(outs, dim=0).contiguous()
 
 
-def _resolve() -> Callable[..., Any]:
-    global _RESOLVED_FN
-    if _RESOLVED_FN is None:
-        try:
-            from flash_attn import flash_attn_varlen_func as _fn
+try:
+    from flash_attn import flash_attn_varlen_func as _RESOLVED_FN
 
-            _RESOLVED_FN = _fn
-        except ImportError:
-            _RESOLVED_FN = _sdpa_varlen
-    return _RESOLVED_FN
+    _HAS_FLASH_ATTN = True
+except ImportError:
+    _RESOLVED_FN = _sdpa_varlen
+    _HAS_FLASH_ATTN = False
+
+
+def has_flash_attn() -> bool:
+    return _HAS_FLASH_ATTN
 
 
 def flash_attn_varlen_func(*args, **kwargs):
-    return _resolve()(*args, **kwargs)
+    return _RESOLVED_FN(*args, **kwargs)
 
 
-__all__ = ["flash_attn_varlen_func"]
+__all__ = ["flash_attn_varlen_func", "has_flash_attn"]

@@ -38,7 +38,7 @@ from diffusers.models.attention import FeedForward
 from diffusers.models.embeddings import TimestepEmbedding
 from diffusers.models.normalization import RMSNorm
 
-from .attn import flash_attn_varlen_func
+from .attn import flash_attn_varlen_func, has_flash_attn
 
 
 def apply_rotary_emb_mageflow(x: torch.Tensor, freqs_cis: torch.Tensor) -> torch.Tensor:
@@ -171,6 +171,7 @@ class MageFlowEmbedRope(nn.Module):
         freqs = torch.polar(torch.ones_like(freqs), freqs)
         return freqs
 
+    @torch.compiler.disable
     def forward(
         self, video_fhw, device: torch.device, max_img_len: int = None
     ) -> torch.Tensor:
@@ -393,77 +394,106 @@ class MageDoubleStreamAttnProcessor:
         img_query = apply_rotary_emb_mageflow(img_query, img_freqs)
         img_key = apply_rotary_emb_mageflow(img_key, img_freqs)
 
-        # Calculate lengths
-        img_lens = img_cu_lens[1:] - img_cu_lens[:-1]
-        txt_lens = txt_cu_lens[1:] - txt_cu_lens[:-1]
+        if img_cu_lens.shape[0] == 2 and txt_cu_lens.shape[0] == 2:
+            txt_len = txt_query.shape[0]
+            img_len = img_query.shape[0]
+            total_tokens = txt_len + img_len
+            joint_query = torch.cat([txt_query, img_query], dim=0)
+            joint_key = torch.cat([txt_key, img_key], dim=0)
+            joint_value = torch.cat([txt_value, img_value], dim=0)
+            joint_cu_lens = img_cu_lens + txt_cu_lens
+            joint_attn_output = flash_attn_varlen_func(
+                joint_query,
+                joint_key,
+                joint_value,
+                cu_seqlens_q=joint_cu_lens,
+                cu_seqlens_k=joint_cu_lens,
+                max_seqlen_q=total_tokens,
+                max_seqlen_k=total_tokens,
+                dropout_p=0.0,
+                softmax_scale=None,
+                causal=False,
+            )
+            txt_attn_output = joint_attn_output[:txt_len]
+            img_attn_output = joint_attn_output[txt_len:]
+        else:
+            # Calculate lengths
+            img_lens = img_cu_lens[1:] - img_cu_lens[:-1]
+            txt_lens = txt_cu_lens[1:] - txt_cu_lens[:-1]
 
-        # Calculate joint cu_seqlens
-        joint_lens = txt_lens + img_lens
-        joint_cu_lens = torch.cat(
-            [
-                torch.zeros(1, dtype=torch.int32, device=joint_lens.device),
-                torch.cumsum(joint_lens, dim=0, dtype=torch.int32),
-            ],
-            dim=0,
-        )
+            # Calculate joint cu_seqlens
+            joint_lens = txt_lens + img_lens
+            joint_cu_lens = torch.cat(
+                [
+                    torch.zeros(1, dtype=torch.int32, device=joint_lens.device),
+                    torch.cumsum(joint_lens, dim=0, dtype=torch.int32),
+                ],
+                dim=0,
+            )
 
-        device = joint_lens.device
-        batch_size = len(txt_lens)
-        sample_indices = torch.arange(batch_size, device=device)
+            device = joint_lens.device
+            batch_size = len(txt_lens)
+            sample_indices = torch.arange(batch_size, device=device)
 
-        txt_sample_ids = torch.repeat_interleave(sample_indices, txt_lens)
-        img_sample_ids = torch.repeat_interleave(sample_indices, img_lens)
+            txt_sample_ids = torch.repeat_interleave(
+                sample_indices, txt_lens, output_size=txt_query.shape[0]
+            )
+            img_sample_ids = torch.repeat_interleave(
+                sample_indices, img_lens, output_size=img_query.shape[0]
+            )
 
-        txt_intra_pos = (
-            torch.arange(txt_query.shape[0], device=device)
-            - txt_cu_lens[txt_sample_ids]
-        )
-        img_intra_pos = (
-            torch.arange(img_query.shape[0], device=device)
-            - img_cu_lens[img_sample_ids]
-        )
+            txt_intra_pos = (
+                torch.arange(txt_query.shape[0], device=device)
+                - txt_cu_lens[txt_sample_ids]
+            )
+            img_intra_pos = (
+                torch.arange(img_query.shape[0], device=device)
+                - img_cu_lens[img_sample_ids]
+            )
 
-        txt_dest_indices = joint_cu_lens[txt_sample_ids] + txt_intra_pos
-        img_dest_indices = (
-            joint_cu_lens[img_sample_ids] + txt_lens[img_sample_ids] + img_intra_pos
-        )
+            txt_dest_indices = joint_cu_lens[txt_sample_ids] + txt_intra_pos
+            img_dest_indices = (
+                joint_cu_lens[img_sample_ids] + txt_lens[img_sample_ids] + img_intra_pos
+            )
 
-        total_tokens = joint_cu_lens[-1]
-        joint_query = torch.empty(
-            (total_tokens, *txt_query.shape[1:]), dtype=txt_query.dtype, device=device
-        )
-        joint_key = torch.empty(
-            (total_tokens, *txt_key.shape[1:]), dtype=txt_key.dtype, device=device
-        )
-        joint_value = torch.empty(
-            (total_tokens, *txt_value.shape[1:]), dtype=txt_value.dtype, device=device
-        )
+            total_tokens = txt_query.shape[0] + img_query.shape[0]
+            joint_query = torch.empty(
+                (total_tokens, *txt_query.shape[1:]), dtype=txt_query.dtype, device=device
+            )
+            joint_key = torch.empty(
+                (total_tokens, *txt_key.shape[1:]), dtype=txt_key.dtype, device=device
+            )
+            joint_value = torch.empty(
+                (total_tokens, *txt_value.shape[1:]), dtype=txt_value.dtype, device=device
+            )
 
-        joint_query[txt_dest_indices] = txt_query
-        joint_query[img_dest_indices] = img_query
+            joint_query[txt_dest_indices] = txt_query
+            joint_query[img_dest_indices] = img_query
 
-        joint_key[txt_dest_indices] = txt_key
-        joint_key[img_dest_indices] = img_key
+            joint_key[txt_dest_indices] = txt_key
+            joint_key[img_dest_indices] = img_key
 
-        joint_value[txt_dest_indices] = txt_value
-        joint_value[img_dest_indices] = img_value
+            joint_value[txt_dest_indices] = txt_value
+            joint_value[img_dest_indices] = img_value
 
-        max_seqlen = joint_lens.max().item()
-        joint_attn_output = flash_attn_varlen_func(
-            joint_query,
-            joint_key,
-            joint_value,
-            cu_seqlens_q=joint_cu_lens,
-            cu_seqlens_k=joint_cu_lens,
-            max_seqlen_q=max_seqlen,
-            max_seqlen_k=max_seqlen,
-            dropout_p=0.0,
-            softmax_scale=None,
-            causal=False,
-        )
+            max_seqlen = (
+                joint_lens.max().item() if has_flash_attn() else total_tokens
+            )
+            joint_attn_output = flash_attn_varlen_func(
+                joint_query,
+                joint_key,
+                joint_value,
+                cu_seqlens_q=joint_cu_lens,
+                cu_seqlens_k=joint_cu_lens,
+                max_seqlen_q=max_seqlen,
+                max_seqlen_k=max_seqlen,
+                dropout_p=0.0,
+                softmax_scale=None,
+                causal=False,
+            )
 
-        txt_attn_output = joint_attn_output[txt_dest_indices]
-        img_attn_output = joint_attn_output[img_dest_indices]
+            txt_attn_output = joint_attn_output[txt_dest_indices]
+            img_attn_output = joint_attn_output[img_dest_indices]
 
         img_attn_output = img_attn_output.flatten(1, 2)  # (N, H, D) -> (N, H*D)
         img_attn_output = img_attn_output.to(joint_query.dtype)
@@ -541,10 +571,14 @@ class MageFlowTransformerBlock(nn.Module):
         if cu_lens is not None:
             assert x.shape[0] == 1, "x must be of shape (1, *) when cu_lens is not None"
             x_flattened = x.view(-1, x.shape[-1])
-            lengths = cu_lens[1:] - cu_lens[:-1]
-            shift_t = shift.repeat_interleave(lengths, dim=0)
-            scale_t = scale.repeat_interleave(lengths, dim=0)
-            gate_t = gate.repeat_interleave(lengths, dim=0)
+            if cu_lens.shape[0] == 2:
+                shift_t, scale_t, gate_t = shift, scale, gate
+            else:
+                lengths = cu_lens[1:] - cu_lens[:-1]
+                mod_t = mod_params.repeat_interleave(
+                    lengths, dim=0, output_size=x_flattened.shape[0]
+                )
+                shift_t, scale_t, gate_t = mod_t.chunk(3, dim=-1)
 
             x_flattened = x_flattened * (1 + scale_t) + shift_t
             x = x_flattened.view(x.shape)
@@ -660,11 +694,18 @@ class AdaLayerNormContinuous(nn.Module):
             scale, shift = torch.chunk(emb, 2, dim=-1)
             x = self.norm(x) * (1 + scale) + shift
         else:
-            sample_lens = cu_seqlens[1:] - cu_seqlens[:-1]
             flattened_x = x.view(-1, x.shape[-1])
             scale, shift = torch.chunk(emb, 2, dim=-1)
-            scale_t = torch.repeat_interleave(scale, sample_lens, dim=0)
-            shift_t = torch.repeat_interleave(shift, sample_lens, dim=0)
+            if cu_seqlens.shape[0] == 2:
+                scale_t, shift_t = scale, shift
+            else:
+                sample_lens = cu_seqlens[1:] - cu_seqlens[:-1]
+                scale_t = torch.repeat_interleave(
+                    scale, sample_lens, dim=0, output_size=flattened_x.shape[0]
+                )
+                shift_t = torch.repeat_interleave(
+                    shift, sample_lens, dim=0, output_size=flattened_x.shape[0]
+                )
             flattened_x = self.norm(flattened_x) * (1 + scale_t) + shift_t
             x = flattened_x.view(x.shape)
         return x

@@ -2300,12 +2300,12 @@ class BaseSDTrainProcess(BaseTrainProcess):
         # ============================================================
         # COMPILE
         #
-        # compile: true
-        #     -> whole-model torch.compile
+        # compile: true  (block_compile defaults to true)
+        #     -> block-level compilation (falls back to whole-model if no blocks found)
         #
         # compile: true
-        # block_compile: true
-        #     -> block-level compilation
+        # block_compile: false
+        #     -> whole-model torch.compile
         # ============================================================
         if self.model_config.compile:
             compiled_refs = []  # (block_list, index, original_block) for rollback on failure
@@ -2338,7 +2338,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 compile_mode = getattr(self.model_config, 'compile_mode', 'default')
                 compile_dynamic = getattr(self.model_config, 'compile_dynamic', True)
                 compile_fullgraph = getattr(self.model_config, 'compile_fullgraph', False)
-                block_compile = getattr(self.model_config, 'block_compile', False)
+                block_compile = getattr(self.model_config, 'block_compile', True)
 
                 # quantized + offloaded unet is incompatible with fullgraph; force it off
                 if is_unet_quantized and is_unet_offloaded and compile_fullgraph:
