@@ -117,6 +117,7 @@ class LazyFileList:
         self.shared: Dict[str, object] = {}
         # text embeddings were cached: reproduce the caption + TE paths the caching pass left on the item
         self.te_cached = False
+        self.caption_dict: Optional[dict] = None
         self.control_tables: Dict[str, PathTable] = {}
         self.pinned: Dict[int, 'FileItemDTO'] = {}
 
@@ -205,7 +206,7 @@ class LazyFileList:
         for k, v in self.shared.items():
             setattr(item, k, v)
         if self.te_cached:
-            self._resolve_text_embedding_paths(item)
+            self._resolve_text_embedding_paths(item, self.caption_dict)
         for control_type in item.dataset_config.controls:
             table = self.control_tables.get(control_type)
             if table is not None:
@@ -215,10 +216,10 @@ class LazyFileList:
         return item
 
     @staticmethod
-    def _resolve_text_embedding_paths(item: 'FileItemDTO'):
-        # the caching pass loads the caption without the caption dict and resolves the
-        # TE paths before generated controls are attached; the cache keys depend on both
-        item.load_caption()
+    def _resolve_text_embedding_paths(item: 'FileItemDTO', caption_dict: Optional[dict] = None):
+        # the caching pass resolves the TE paths before generated controls are attached;
+        # the cache keys depend on both
+        item.load_caption(caption_dict)
         cfg = item.dataset_config
         item.get_text_embedding_path()
         if cfg.diff_output_preservation:

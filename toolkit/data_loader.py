@@ -504,6 +504,7 @@ class AiToolkitDataset(LatentCachingMixin, ControlCachingMixin, CLIPCachingMixin
             if self.caption_dict is None:
                 self.caption_dict = {}
             self.caption_dict.update(caption_dict)
+            self.file_list.caption_dict = self.caption_dict
 
         # remove items in the _controls_ folder
         file_list = [x for x in file_list if not os.path.basename(os.path.dirname(x)) == "_controls"]
